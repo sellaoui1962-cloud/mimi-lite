@@ -1,0 +1,67 @@
+herename: Build Mimigram ARM64 Lite
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Clone Telegram-Android with submodules
+        run: |
+          git clone --depth=1 https://github.com/TelegramMessenger/Telegram-Android.git tg
+          cd tg
+          git submodule update --init --recursive --depth=1 || git submodule update --init --recursive
+          echo "td files: $(find TMessagesProj/jni/td -type f | wc -l)"
+          echo "media files: $(find TMessagesProj_Modules/media -type f | wc -l)"
+
+      - name: Set your own Telegram API credentials
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
+            echo "Missing secrets TG_API_ID / TG_API_HASH (create them in Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          F=tg/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          sed -i "s/public static int APP_ID = 4;/public static int APP_ID = ${TG_API_ID};/" $F
+          sed -i "s/public static String APP_HASH = \"[0-9a-f]*\";/public static String APP_HASH = \"${TG_API_HASH}\";/" $F
+          grep -c "APP_ID = ${TG_API_ID};" $F
+
+      - name: Apply Mimi ARM64 Lite patch
+        run: python3 apply_mimi.py tg
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "sdk.dir=$ANDROID_HOME" > tg/local.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build arm64Lite release APK
+        working-directory: tg
+        run: ./gradlew :TMessagesProj_App:assembleArm64LiteRelease --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mimigram-ARM64-APK
+          path: tg/TMessagesProj_App/build/outputs/apk/**/*.apk
