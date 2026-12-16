@@ -39,7 +39,7 @@ jobs:
           grep -c "APP_ID = ${TG_API_ID};" $F
 
       - name: Apply Mimi ARM64 Lite patch
-        run: python3 apply_mimi.py tg
+        run: python3 apply_mimi_fixed.py tg
 
       - uses: actions/setup-java@v4
         with:
