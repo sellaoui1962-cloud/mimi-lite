@@ -1,4 +1,4 @@
-herename: Build Mimigram ARM64 Lite
+name: Mimigram Build
 
 on:
   workflow_dispatch:
