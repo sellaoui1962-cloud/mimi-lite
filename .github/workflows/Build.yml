@@ -2,6 +2,12 @@ name: Mimigram Build
 
 on:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Debug = faster build, installs next to Telegram. Release = smaller and faster app."
+        type: choice
+        options: [Debug, Release]
+        default: Debug
 
 jobs:
   build:
@@ -16,13 +22,19 @@ jobs:
           sudo docker image prune --all --force || true
           df -h /
 
-      - name: Clone Telegram-Android with submodules
+      - name: Clone Telegram-Android (pinned commit) with submodules
         run: |
-          git clone --depth=1 https://github.com/TelegramMessenger/Telegram-Android.git tg
+          SHA=4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
+          git init -q tg
           cd tg
-          git submodule update --init --recursive --depth=1 || git submodule update --init --recursive
-          echo "td files: $(find TMessagesProj/jni/td -type f | wc -l)"
-          echo "media files: $(find TMessagesProj_Modules/media -type f | wc -l)"
+          for url in https://github.com/TelegramMessenger/Telegram-Android.git https://github.com/DrKLO/Telegram.git; do
+            git remote remove origin 2>/dev/null || true
+            git remote add origin "$url"
+            git fetch --depth=1 origin "$SHA" && break
+          done
+          git checkout -q "$SHA"
+          git submodule update --init --recursive --depth=1 --jobs 8 || git submodule update --init --recursive
+          ls -l TMessagesProj/jni/prebuild/lib/arm64-v8a
 
       - name: Set your own Telegram API credentials
         env:
@@ -39,7 +51,7 @@ jobs:
           grep -c "APP_ID = ${TG_API_ID};" $F
 
       - name: Apply Mimi ARM64 Lite patch
-        run: python3 apply_mimi_fixed.py tg
+        run: python3 apply_mimi.py tg
 
       - uses: actions/setup-java@v4
         with:
@@ -56,9 +68,41 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build arm64Lite release APK
+      - name: Install ccache
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ inputs.build_type }}-${{ github.run_id }}
+          restore-keys: ccache-${{ inputs.build_type }}-
+
+      - name: Build arm64Lite APK
         working-directory: tg
-        run: ./gradlew :TMessagesProj_App:assembleArm64LiteRelease --stacktrace
+        env:
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: 3G
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -o pipefail
+          ./gradlew :TMessagesProj_App:assembleArm64Lite${{ inputs.build_type }} --build-cache --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Save compiler cache (also after a failed build)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ inputs.build_type }}-${{ github.run_id }}
+
+      - name: Upload build log if the build fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
